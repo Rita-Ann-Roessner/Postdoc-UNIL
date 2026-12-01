@@ -224,6 +224,15 @@ STEP0_PANEL <- "step0_panel"
 DECOY_CORRECTION_VJ <- TRUE                     # switch (name kept); now = floor score correction
 VJ_FLOOR_TABLE      <- "vj_floor_offsets.csv"   # chain,gene,delta[,floor_pct,floor_epitope,baseline_pct]
 VJ_FLOOR_LAMBDA     <- 0.7                      # fraction of each offset actually applied
+# WHICH FOLDED STEPS GET THE OFFSET. The offsets are calibrated on the step-0
+# grid, where every V/J combination appears exactly once, so a gene's share of
+# the pass set is the oracle's raw preference. From step 1 on the panel is itself
+# a product of the previous enrichment, so the same offsets are no longer
+# calibrated for it. 0 = seed only: shape the step-0 pass set, then let the
+# enrichment run uncorrected. Set to NULL to correct every step, or e.g. c(0, 1).
+# NOTE this indexes the step whose FOLDS are read, not the step being built:
+# enrich_one_chain(step = 1) consumes the step-0 folds.
+VJ_FLOOR_FOLD_STEPS <- 0
 VJ_FLOOR_GUARD      <- TRUE                     # never push an offset gene below the 1/n baseline
 VJ_FLOOR_VERBOSE    <- TRUE
 
@@ -927,7 +936,8 @@ sample_chain_cdr3_multi <- function(chain, pair_file, cdr3_baseline, output_file
 # Module 4 — ESM score loading and filtering
 # =============================================================================
 
-load_esm_scores <- function(scores_file, model_file, score_col = SCORE_COL) {
+load_esm_scores <- function(scores_file, model_file, score_col = SCORE_COL,
+                            fold_step = NA_integer_) {
   scores <- read.csv(scores_file, stringsAsFactors = FALSE, check.names = FALSE)
   model  <- read.csv(model_file,  stringsAsFactors = FALSE, check.names = FALSE)
 
@@ -951,7 +961,7 @@ load_esm_scores <- function(scores_file, model_file, score_col = SCORE_COL) {
   # V/J floor score correction, applied at the one place scores enter the
   # pipeline so every consumer (thresholds, CELL_VJ posterior, sweeps) sees
   # the same corrected value. Exact no-op when DECOY_CORRECTION_VJ is FALSE.
-  apply_vj_floor_correction(out, score_col = score_col)
+  apply_vj_floor_correction(out, score_col = score_col, fold_step = fold_step)
 }
 
 
@@ -1051,9 +1061,20 @@ load_vj_floor_offsets <- function(chain_letter, table_file = VJ_FLOOR_TABLE) {
 # the amount subtracted in `.vj_floor_offset` so the guard can give it back.
 # Chain is inferred from the columns. No table / switch off -> exact no-op.
 apply_vj_floor_correction <- function(scored, score_col = SCORE_COL,
-                                      lambda = VJ_FLOOR_LAMBDA) {
+                                      lambda = VJ_FLOOR_LAMBDA,
+                                      fold_step = NA_integer_) {
   if (!isTRUE(DECOY_CORRECTION_VJ) || is.null(scored) || nrow(scored) == 0) return(scored)
   if (!score_col %in% names(scored)) return(scored)
+  # Step gate. fold_step is the step the FOLDS come from. NA means the caller did
+  # not say (standalone analysis scripts), and is treated as "correct", so their
+  # behaviour is unchanged.
+  if (!is.null(VJ_FLOOR_FOLD_STEPS) && !is.na(fold_step) &&
+      !(fold_step %in% VJ_FLOOR_FOLD_STEPS)) {
+    if (isTRUE(VJ_FLOOR_VERBOSE))
+      message(sprintf("  [floor] step %d folds: correction OFF (VJ_FLOOR_FOLD_STEPS = %s)",
+                      fold_step, paste(VJ_FLOOR_FOLD_STEPS, collapse = ",")))
+    return(scored)
+  }
   # Both model tables carry BOTH chains: the partner chain is a glycine dummy and
   # its V gene is suffixed "_dummy". The real chain is the one that is not dummied,
   # so presence of a TRAV/TRBV column is NOT enough to tell them apart.
@@ -1570,7 +1591,7 @@ enrich_one_chain <- function(chain_letter, step, label, peptide, mhc_allele, spe
   if (!file.exists(model_file))
     stop(sprintf("[%s] Metadata table missing: %s\nExpected the frozen input_%s.csv (or model_%s.csv) matching the folded output.", label, model_file, chain_name, chain_name))
 
-  scored   <- load_esm_scores(scores_file, model_file)
+  scored   <- load_esm_scores(scores_file, model_file, fold_step = step - 1)
   sel      <- select_top_floor(scored, chain_letter, threshold)
   top_tcrs <- sel$top
   scored   <- sel$scored          # scores the selection actually used (guard applied)
@@ -1720,7 +1741,7 @@ run_final_validation <- function(label, peptide, mhc, mhc_allele,
       # Use load_esm_scores so the pooled percentile is taken on the SAME
       # (floor-corrected) scores the cut is then applied to.
       if (file.exists(f) && file.exists(mf)) {
-        d <- load_esm_scores(f, mf)
+        d <- load_esm_scores(f, mf, fold_step = n_steps)
         if (SCORE_COL %in% names(d)) d[[SCORE_COL]] else numeric(0)
       } else numeric(0)
     }))
@@ -1743,7 +1764,7 @@ run_final_validation <- function(label, peptide, mhc, mhc_allele,
                       label, scores_file, chain_letter))
       return(NULL)
     }
-    scored   <- load_esm_scores(scores_file, model_file)
+    scored   <- load_esm_scores(scores_file, model_file, fold_step = n_steps)
     top_tcrs <- select_top_floor(scored, chain_letter, threshold)$top
     message(sprintf("  [chain %s] %d / %d top binders", chain_letter, nrow(top_tcrs), nrow(scored)))
     write.csv(top_tcrs, file.path(last_step_dir, sprintf("top_tcrs_%s.csv", chain_name)),

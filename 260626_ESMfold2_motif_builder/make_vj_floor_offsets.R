@@ -25,7 +25,7 @@
 BG_DIR    <- "VJ_background_correction"   # holds <epitope>/step0/{model,output}_<chain>.csv
 BG_STEP   <- "step0"
 EPITOPES  <- NULL                          # NULL = every A0201_* (or *_*) dir under BG_DIR
-PASS      <- 0.10                          # pass fraction the offsets are calibrated at
+PASS      <- 0.20                          # pass fraction the offsets are calibrated at
 SCORE_COL <- "iptm_pair_mean"
 OUT_CSV   <- "vj_floor_offsets.csv"
 
