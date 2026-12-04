@@ -22,3 +22,11 @@ MixTCRviz(input1 = maj,
           plot.cdr3.norm = 1,            # 1 = subtract baseline from the CDR3 motif
           logo.type      = "probability")  # 'probability' = columns not scaled by information content (vs 'bits')
 
+# additional TSP: low-confidence models (AF3 iptm_pair_mean < 0.7), written by
+# the notebook cell that filters coord_matrix.pkl. low_conf.csv has no 'model'
+# column, so we add one to use as the MixTCRviz title/label.
+low = read.csv('low_conf.csv')
+low = low[, c('TRAV','TRAJ','cdr3_TRA','TRBV','TRBJ','cdr3_TRB')]
+low$model = 'Low-confidence models'
+MixTCRviz(input1 = low, output.path = "TSPs")
+
