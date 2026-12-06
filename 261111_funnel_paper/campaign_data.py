@@ -1,16 +1,34 @@
 """Campaign score tables, so a figure cell can stand on its own.
 
-`load_pdl1()` and `load_pd1()` rebuild exactly the `camp` and `pd1c` frames the
-Figure 2 cells construct inline: one row per design, target and method, with
+`load_benchmark()`, `load_pdl1()` and `load_pd1()` rebuild exactly the `long`,
+`camp` and `pd1c` frames the Figure 2 cells construct inline: one row per
+design, target and method, with
 
     Design  target  Experimental  Type  method  score  y  rank
+
+for the two campaigns, and
+
+    design  target  Type  method  score  y  rank
+
+for the benchmark, whose design column is lower case and which has no
+experimental-label column.
 
 `score` is oriented higher-is-better for every method (MD carries -deltaG), so
 the bottleneck of an orthologue pair is always the minimum. Replicas and seeds
 are averaged before anything else, as the protocol specifies.
 
-This duplicates the loading logic in the Figure 2 cells. If one changes, change
-the other, or point those cells here too.
+`load_af2()` adds the campaign AF2 i_pTM tables in the same shape, so the
+Figure 2 and Figure 3 cells read them from one place. `bottleneck()` collapses
+an orthologue pair to its worse half, which is the cross-reactive conjunction
+the Figure 3 cells all score.
+
+`PAL_FAMILIES3` is the three-shade paper palette, kept here so the Colors cell
+and every figure cell that imports it share one definition.
+
+The campaign loaders duplicate the logic in the Figure 2b and 2c cells, which
+still build `camp` and `pd1c` inline. If one changes, change the other, or
+point those cells here too. `load_benchmark()` and the Figure 2a cells are in
+the same relationship.
 """
 from pathlib import Path
 
@@ -24,6 +42,16 @@ PREDICTORS = ["AF3", "ESMFold2", "Protenix-v2", "OpenDDE"]
 METHODS    = ["MD"] + PREDICTORS
 TARGETS    = ["human", "mouse"]
 COLS       = ['Design', 'target', 'Experimental', 'Type', 'method', 'score']
+
+
+# --- paper palette -------------------------------------------------------
+# families: green - red - grey - blue, each dark -> light
+PAL_FAMILIES3 = {
+    'green': ['#47624E', '#7E9E85', '#B4C7B0'],
+    'red':   ['#5E2F42', '#9A5E72', '#C89FB0'],
+    'grey':  ['#4B535A', '#8A9299', '#C4CACF'],   # cool slate-grey
+    'blue':  ['#3B5570', '#6E8BA8', '#AEC0D2'],
+}
 
 
 def _finish(df):
@@ -138,6 +166,114 @@ def load_pd1():
 
     return _finish(pd.concat([md[COLS]] + [iptm(m)[COLS] for m in PREDICTORS],
                              ignore_index=True))
+
+
+# --- published BindCraft benchmark ---------------------------------------
+BENCH            = Path('/Users/roessner/Documents/PostDoc/Data/260828_bindcraft_binders_reprediction')
+BENCH_TARGETS    = ["BBF-14", "IFNAR2", "DerF7", "DerF21"]
+BENCH_PREDICTORS = {"AF3": "AF3", "ESMFold2": "ESMFold2",
+                    "Protenix_v2": "Protenix-v2", "OpenDDE": "OpenDDE"}
+BENCH_SUB        = {"BBF-14": "BBF-14_noMSA", "IFNAR2": "IFNAR2",
+                    "DerF7": "DerF7", "DerF21": "DerF21"}
+BENCH_EXCLUDE    = {"BBF-14_b5", "BBF-14_b7"}        # His-tag at the interface
+BENCH_COLS       = ['design', 'target', 'Type', 'method', 'score']
+
+
+def _bench_sub(pdir, target):
+    """BBF-14 was run with a template for everything except ESMFold2."""
+    if target == "BBF-14" and pdir != "ESMFold2":
+        return "BBF-14_noMSA_template"
+    return BENCH_SUB[target]
+
+
+def load_benchmark():
+    """The 27 published BindCraft designs, restricted to those with MD data."""
+    labels = pd.concat(
+        [pd.read_csv(BENCH / f"{t}.csv").rename(columns={"Design": "design"})
+           .assign(target=t)[["target", "design", "Type"]]
+         for t in BENCH_TARGETS], ignore_index=True)
+
+    res = pd.concat(
+        [pd.read_csv(BENCH / pdir / _bench_sub(pdir, t) / "output.csv")
+           .groupby("ID", as_index=False)["iptm"].mean()      # mean over the 3 seeds
+           .rename(columns={"ID": "design"}).assign(predictor=pname, target=t)
+         for pdir, pname in BENCH_PREDICTORS.items() for t in BENCH_TARGETS],
+        ignore_index=True).merge(labels, on=["target", "design"], how="left")
+
+    md = pd.read_pickle(BENCH / "deltaG.pkl").rename(columns={"binder": "design"})
+    md["Type"]   = md["batch"].map({"binders": "binder", "decoys": "decoy"})
+    md["target"] = md["design"].apply(
+        lambda s: next((t for t in BENCH_TARGETS if t in s), np.nan))
+    md = md[np.isfinite(md["deltaG"])]
+    md = md.groupby(["design", "target", "Type"], as_index=False)["deltaG"].mean()
+
+    res = res[~res.design.isin(BENCH_EXCLUDE)].reset_index(drop=True)
+    md  = md[~md.design.isin(BENCH_EXCLUDE)].reset_index(drop=True)
+    res = res[res.design.isin(set(md["design"]))].reset_index(drop=True)   # MD's design set
+
+    return _finish(pd.concat([
+        md.assign(method="MD", score=-md["deltaG"])[BENCH_COLS],
+        res.rename(columns={"predictor": "method"})
+           .assign(score=lambda d: d["iptm"])[BENCH_COLS],
+    ], ignore_index=True))
+
+
+# --- AF2 on the two campaigns --------------------------------------------
+# Our own AF2 runs, one table per campaign and orthologue. These are not the
+# published BindCraft Average_i_pTM values, which cover the benchmark only and
+# are read straight from the supplementary table by the Figure 2 cell.
+AF2_CSV = {
+    "PD-L1": {"human": PDL1 / "AF2_repredict" / "hPDL1.csv",
+              "mouse": PDL1 / "AF2_repredict" / "mPDL1.csv"},
+    "PD-1":  {"human": PD1  / "AF2"           / "scores_hPD1.csv",
+              "mouse": PD1  / "AF2"           / "scores_mPD1.csv"},
+}
+
+
+def load_af2(campaign, labels):
+    """AF2 i_pTM for one campaign, shaped like that campaign's own frame.
+
+    `labels` is what load_pdl1() or load_pd1() returned: it supplies the design
+    set and the experimental labels. i_pTM is averaged over the models AF2
+    wrote, as the other predictors are averaged over their seeds.
+
+    The join is an inner one, so a design the AF2 table does not carry drops
+    out silently rather than raising. An earlier PD-L1 run covered only the
+    species each mono design was built for, which is exactly how that goes
+    unnoticed, so compare the row count against `labels` before trusting it.
+    """
+    ref = labels.loc[labels.method == METHODS[0],
+                     ['Design', 'target', 'Experimental', 'Type']]
+    out = []
+    for t, path in AF2_CSV[campaign].items():
+        a = (pd.read_csv(path).groupby('Design', as_index=False)
+               .agg(score=('i_pTM', 'mean')))
+        out.append(ref[ref.target == t].merge(a, on='Design', how='inner'))
+    return _finish(pd.concat(out, ignore_index=True).assign(method='AF2')[COLS])
+
+
+# --- the cross-reactive conjunction --------------------------------------
+POS, NEG = "cross-reactive", "single/none"
+
+
+def bottleneck(df):
+    """One row per design and method: the worse of its two orthologues.
+
+    A cross-reactive requirement is a conjunction, so binding one species well
+    and the other not at all has to fail it, and the minimum over the pair is
+    the quantity that says so. Every score here is oriented higher-is-better,
+    which is what makes the minimum the right end to take.
+
+    A design missing either orthologue for a method drops out, so compare the
+    row count against the design set before trusting it.
+    """
+    w = df.pivot_table(index=["Design", "method"], columns="target",
+                       values=["score", "y"])
+    w.columns = [f"{a}_{b}" for a, b in w.columns]
+    w = w.dropna().reset_index()
+    w["value"] = w[[f"score_{t}" for t in TARGETS]].min(axis=1)
+    w["group"] = np.where((w.y_human > 0) & (w.y_mouse > 0), POS, NEG)
+    return w
 
 
 def load_campaigns():
