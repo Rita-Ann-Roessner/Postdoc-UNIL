@@ -52,7 +52,7 @@ N_STEPS         <- 2         # total number of enrichment steps after step 0
 INPUT_DIR       <- "/Users/roessner/Documents/PostDoc/Data/MixTCRviz/data_raw/CDR123/HomoSapiens"
 # Separate tree, so the joint run cannot overwrite the factorized run's steps.
 # Copy the step you are enriching from (e.g. step0/) in here by hand first.
-BASE_OUTPUT_DIR <- "VJ_background_correction"
+BASE_OUTPUT_DIR <- "VJ_background_correction_TRAV12-2"
 SCORE_COL       <- "iptm_pair_mean"   # column in ESMFold output.txt; higher = better
 
 # Threshold schedule: one value per step 1..N_STEPS (TCRs with score >= threshold pass)
@@ -187,54 +187,65 @@ EXTENT_SOURCE <- "survival"
 # NULL = draw a fresh step-0 repertoire per epitope (the original behaviour).
 STEP0_PANEL <- "step0_panel"
 
-# V/J FLOOR SCORE CORRECTION (replaces the old decoy V/J background correction).
+# TRAV12-2 SCORE CORRECTION
 #
-# WHY THE DECOY VERSION WAS REMOVED. It estimated a per-gene pass propensity on a
-# poly-alanine decoy epitope and used it as the null in the V/J excess. Measured on
-# six cognate epitopes with validation data, the decoy REPRODUCES the bias it was
-# meant to remove (TRAV12-2 rank 1 of 45 on the decoy too), and subtracting it in
-# any scaling destroyed the epitope where TRAV12-2 is genuinely dominant. The
-# decoy still presents a real A2 platform, so the MHC-directed component of the
-# score is shared and survives subtraction.
+# THE PROBLEM. ESMFold2 ranks TRAV12-2 first or near-first of the 45 alpha genes
+# at every A0201 epitope measured, whether or not the gene is genuinely used: its
+# gene-level ipTM z is 2.49 to 3.04 across six epitopes whose true TRAV12-2 share
+# of binders runs 1.1% to 77.2%. The score carries almost no epitope contrast for
+# this gene, so an absolute threshold admits it everywhere.
 #
-# WHAT REPLACES IT. A fixed per-gene offset subtracted from the FOLD SCORE before
-# the threshold, so it changes which TCRs pass, not just how V/J are resampled.
-# For each gene, over a panel of background epitopes, take its share of the pass
-# set in each epitope and find the FLOOR, the smallest share across epitopes.
-# That floor is what the gene takes regardless of peptide. The offset is the score
-# shift that brings the floor epitope down to the uniform 1/n_genes baseline.
-# Genes whose floor is already at or below baseline get no offset at all (42 of 45
-# on alpha, 40 of 46 on beta).
+# THE CORRECTION. One fixed offset, subtracted from the fold score of TRAV12-2
+# folds before the threshold, so it changes which TCRs pass and not just how V/J
+# are resampled. The offset is calibrated on the gene's FLOOR, its smallest share
+# of the pass set across six background epitopes, and sized as the score shift
+# that brings the floor epitope down to the uniform 1/45 baseline. Calibrating at
+# the floor is the safety property: the penalty is sized at the gene's WORST
+# epitope, so whatever it earns above its own floor survives. Applied IN FULL -
+# there is no lambda. Built by make_vj_floor_offsets.R at PASS = 0.20 and read
+# from disk, so it is inspectable and fixed between runs.
 #
-# WHY CALIBRATING AT THE FLOOR IS SAFE. The penalty is sized at the gene's WORST
-# epitope, so whatever a gene earns above its own floor survives. Measured on the
-# six: TRAV12-2 loses 11.0 -> 7.7% at ELAGIGILTV (true share 77%) and 10.8 -> 9.7%
-# at LLWNGPMAV (true 62%), but 9.0 -> 5.3% at GILGFVFTL (true 5%). The epitope
-# contrast INCREASES, range ratio 1.2 -> 1.8, because removing a constant makes
-# the remaining differences relatively larger.
+# THE pLDDT GATE. The offset is SKIPPED when TRAV12-2's gene-level mean-pLDDT z
+# over the panel is at or above TRAV12_2_GATE_Z, taken as the case where the gene
+# is genuinely well folded against this peptide. Calibrated on the same six:
 #
-# GUARD. If an offset gene's share of the pass set still falls below baseline, its
-# offset is shrunk until it clears baseline again, so a gene can never be
-# eliminated by this correction. On the six background epitopes the guard never
-# fires on alpha at lambda 0.7 and fires on beta, which is expected: beta has ~120
-# passing folds per epitope, so baseline is ~2.6 folds and there is little room.
+#   epitope       true share   mean-pLDDT z
+#   ELAGIGILTV        77.2%        1.13      <- spared at 0.90
+#   LLWNGPMAV         62.2%        1.04      <- spared at 0.90
+#   YLQPRTFLL         13.3%        0.78
+#   GLCTLVAML          2.7%        0.51
+#   NLVPMVATV          1.1%        0.41
+#   GILGFVFTL          5.1%        0.37
 #
-# The offset table is built from the background epitopes by make_vj_floor_offsets.R
-# and read from disk, so it is inspectable and does not change between runs.
-DECOY_CORRECTION_VJ <- TRUE                     # switch (name kept); now = floor score correction
-VJ_FLOOR_TABLE      <- "vj_floor_offsets.csv"   # chain,gene,delta[,floor_pct,floor_epitope,baseline_pct]
-VJ_FLOOR_LAMBDA     <- 0.7                      # fraction of each offset actually applied
-# WHICH FOLDED STEPS GET THE OFFSET. The offsets are calibrated on the step-0
-# grid, where every V/J combination appears exactly once, so a gene's share of
-# the pass set is the oracle's raw preference. From step 1 on the panel is itself
-# a product of the previous enrichment, so the same offsets are no longer
-# calibrated for it. 0 = seed only: shape the step-0 pass set, then let the
-# enrichment run uncorrected. Set to NULL to correct every step, or e.g. c(0, 1).
-# NOTE this indexes the step whose FOLDS are read, not the step being built:
-# enrich_one_chain(step = 1) consumes the step-0 folds.
-VJ_FLOOR_FOLD_STEPS <- 0
-VJ_FLOOR_GUARD      <- TRUE                     # never push an offset gene below the 1/n baseline
-VJ_FLOOR_VERBOSE    <- TRUE
+# THE GATE DOES NOT GENERALISE, and is enabled anyway, deliberately. On the
+# held-out NY-ESO-1 epitope SLLMWITQC the gene is 17.1% of binders, above
+# YLQPRTFLL's 13.3%, but scores 0.43, inside the band of the epitopes where it is
+# 1 to 5%. The gate would therefore correct it there. Across the other genes that
+# once carried offsets only TRAV12-2 had a usable margin at all, and TRBV19 was
+# inverted. Treat a spared epitope as a hypothesis, not a verdict.
+#
+# GUARD. If TRAV12-2's share of the pass set still falls below the 1/n baseline
+# after the offset, the offset is eased back until it clears, so the gene can
+# never be eliminated by this correction.
+TRAV12_2_CORRECTION <- TRUE                     # master switch
+TRAV12_2_GENE       <- "TRAV12-2"
+TRAV12_2_TABLE      <- "vj_floor_offsets.csv"   # chain,gene,delta[,floor_pct,...]
+TRAV12_2_GATE_Z     <- 0.90                     # NA/NULL = no gate, always correct
+# WHICH FOLDED STEPS GET THE OFFSET. NULL = every step, the setting in force.
+# Note what that assumes: the offset is CALIBRATED on the step-0 grid, where every
+# V/J combination appears exactly once, so a gene's share of the pass set is the
+# oracle's raw preference. From step 1 on the panel is itself a product of the
+# previous enrichment and the same offset is no longer calibrated for it, so at
+# those steps the offset is a fixed penalty rather than a floor estimate. The
+# alternative is 0, seed only: shape the step-0 pass set and let the enrichment
+# run uncorrected, which was measured NOT to survive one enrichment step
+# (TRAV12-2 returned to 16-41% of the step-1 pass set). NOTE this indexes the step
+# whose FOLDS are read, not the step being built: enrich_one_chain(step = 1)
+# consumes the step-0 folds.
+TRAV12_2_FOLD_STEPS <- NULL
+TRAV12_2_GUARD      <- TRUE                     # never push it below the 1/n baseline
+TRAV12_2_VERBOSE    <- TRUE
+PLDDT_COL           <- "plddt_mean"             # column the gate reads from output_*.csv
 
 FINAL_PERCENTILE <- 75  # final (STEP="final") top-binder cutoff = this percentile of the POOLED
                         # (alpha+beta) score distribution of the LAST step — i.e. keep the top
@@ -257,7 +268,7 @@ VALIDATION_AVAILABLE <- TRUE  # set FALSE when this epitope has NO validation da
                               # misplaced validation.csv can't silently pass unnoticed.
 
 EPITOPES_FILE <- NULL #"epitopes.txt"   # one "MHC_PEPTIDE" label per line, e.g. "A0201_ELAGIGILTV"
-epitopes <- c("A0201_ELAGIGILTV", "A0201_GILGFVFTL", "A0201_LLWNGPMAV", "A0201_GLCTLVAML", "A0201_NLVPMVATV", "A0201_YLQPRTFLL")
+epitopes <- c("A0201_YLQPRTFLL")
 #epitopes <- c("A0201_ELAGIGILTV", "A0201_GILGFVFTL", "A0201_LLWNGPMAV")
 #epitopes <- c("A0201_SLLMWITQC")
 
@@ -957,11 +968,14 @@ load_esm_scores <- function(scores_file, model_file, score_col = SCORE_COL,
   if (!"id" %in% colnames(scores) || !"id" %in% colnames(model))
     stop("Both the ESM scores file and model table must have an 'id'/'ID' column.")
 
-  out <- merge(model, scores[, c("id", score_col)], by = "id")
-  # V/J floor score correction, applied at the one place scores enter the
+  keep <- c("id", score_col)
+  if (PLDDT_COL %in% colnames(scores) && !identical(PLDDT_COL, score_col))
+    keep <- c(keep, PLDDT_COL)          # carried for the TRAV12-2 gate only
+  out <- merge(model, scores[, keep], by = "id")
+  # TRAV12-2 score correction, applied at the one place scores enter the
   # pipeline so every consumer (thresholds, CELL_VJ posterior, sweeps) sees
-  # the same corrected value. Exact no-op when DECOY_CORRECTION_VJ is FALSE.
-  apply_vj_floor_correction(out, score_col = score_col, fold_step = fold_step)
+  # the same corrected value. Exact no-op when TRAV12_2_CORRECTION is FALSE.
+  apply_trav12_2_correction(out, score_col = score_col, fold_step = fold_step)
 }
 
 
@@ -1031,72 +1045,99 @@ background_step0_dirs <- function(dir, label) {
 }
 
 # ---------------------------------------------------------------------------
-# V/J FLOOR SCORE CORRECTION  (see the block in Configuration for the rationale)
+# TRAV12-2 SCORE CORRECTION  (see the block in Configuration for the rationale)
 # ---------------------------------------------------------------------------
 
-# Read the per-gene offset table once and cache it. Columns: chain, gene, delta.
-# Returns a named numeric vector of deltas for one chain, or NULL.
-.vj_floor_cache <- new.env(parent = emptyenv())
-load_vj_floor_offsets <- function(chain_letter, table_file = VJ_FLOOR_TABLE) {
-  chain_name <- if (chain_letter == "A") "alpha" else "beta"
-  key <- paste0(table_file, "|", chain_name)
-  if (!is.null(.vj_floor_cache[[key]])) return(.vj_floor_cache[[key]])
+# The single offset for TRAV12-2, read from the calibration table and cached.
+# Columns required: gene, delta. Returns NA_real_ when unusable.
+.trav12_2_cache <- new.env(parent = emptyenv())
+load_trav12_2_delta <- function(table_file = TRAV12_2_TABLE, gene = TRAV12_2_GENE) {
+  key <- paste0(table_file, "|", gene)
+  if (!is.null(.trav12_2_cache[[key]])) return(.trav12_2_cache[[key]])
   if (!file.exists(table_file)) {
-    warning(sprintf("DECOY_CORRECTION_VJ on but offset table not found: %s - no correction applied.",
+    warning(sprintf("TRAV12_2_CORRECTION on but table not found: %s - no correction applied.",
                     table_file))
-    return(NULL)
+    return(NA_real_)
   }
   d <- read.csv(table_file, stringsAsFactors = FALSE)
-  if (!all(c("chain", "gene", "delta") %in% names(d)))
-    stop("VJ_FLOOR_TABLE must have columns: chain, gene, delta. Got: ",
+  if (!all(c("gene", "delta") %in% names(d)))
+    stop("TRAV12_2_TABLE must have columns: gene, delta. Got: ",
          paste(names(d), collapse = ", "))
-  d <- d[d$chain == chain_name & !is.na(d$delta) & d$delta > 0, ]
-  out <- if (nrow(d) == 0) NULL else setNames(as.numeric(d$delta), d$gene)
-  .vj_floor_cache[[key]] <- out
+  d <- d[d$gene == gene & !is.na(d$delta) & d$delta > 0, , drop = FALSE]
+  out <- if (nrow(d) == 0) NA_real_ else as.numeric(d$delta[1])
+  if (is.na(out))
+    warning(sprintf("No positive delta for %s in %s - no correction applied.", gene, table_file))
+  .trav12_2_cache[[key]] <- out
   out
 }
 
 
-# Subtract lambda * delta(V gene) from the fold score of a scored table, and keep
-# the amount subtracted in `.vj_floor_offset` so the guard can give it back.
-# Chain is inferred from the columns. No table / switch off -> exact no-op.
-apply_vj_floor_correction <- function(scored, score_col = SCORE_COL,
-                                      lambda = VJ_FLOOR_LAMBDA,
+# Gene-level mean-pLDDT z of TRAV12-2 over the scored panel: one number per
+# (epitope, step). NA when it cannot be computed (no pLDDT column, gene absent,
+# fewer than 3 genes, or zero spread), which the caller treats as "do correct".
+trav12_2_gate_z <- function(scored, gene = TRAV12_2_GENE) {
+  if (!PLDDT_COL %in% names(scored) || !"TRAV" %in% names(scored)) return(NA_real_)
+  g <- scored[["TRAV"]]; pl <- suppressWarnings(as.numeric(scored[[PLDDT_COL]]))
+  ok <- !is.na(g) & !is.na(pl)
+  if (!any(ok)) return(NA_real_)
+  gm <- tapply(pl[ok], g[ok], mean)
+  s  <- stats::sd(gm)
+  if (length(gm) < 3 || !(gene %in% names(gm)) || !is.finite(s) || s == 0) return(NA_real_)
+  as.numeric((gm[[gene]] - mean(gm)) / s)
+}
+
+
+# Subtract the full offset from TRAV12-2's fold scores, unless the pLDDT gate
+# spares it. Keeps the amount subtracted in `.trav12_2_offset` so the guard in
+# select_top_floor can give it back. Alpha panels only; switch off = exact no-op.
+apply_trav12_2_correction <- function(scored, score_col = SCORE_COL,
                                       fold_step = NA_integer_) {
-  if (!isTRUE(DECOY_CORRECTION_VJ) || is.null(scored) || nrow(scored) == 0) return(scored)
+  if (!isTRUE(TRAV12_2_CORRECTION) || is.null(scored) || nrow(scored) == 0) return(scored)
   if (!score_col %in% names(scored)) return(scored)
   # Step gate. fold_step is the step the FOLDS come from. NA means the caller did
-  # not say (standalone analysis scripts), and is treated as "correct", so their
-  # behaviour is unchanged.
-  if (!is.null(VJ_FLOOR_FOLD_STEPS) && !is.na(fold_step) &&
-      !(fold_step %in% VJ_FLOOR_FOLD_STEPS)) {
-    if (isTRUE(VJ_FLOOR_VERBOSE))
-      message(sprintf("  [floor] step %d folds: correction OFF (VJ_FLOOR_FOLD_STEPS = %s)",
-                      fold_step, paste(VJ_FLOOR_FOLD_STEPS, collapse = ",")))
+  # not say (standalone analysis scripts), and is treated as "correct".
+  if (!is.null(TRAV12_2_FOLD_STEPS) && !is.na(fold_step) &&
+      !(fold_step %in% TRAV12_2_FOLD_STEPS)) {
+    if (isTRUE(TRAV12_2_VERBOSE))
+      message(sprintf("  [TRAV12-2] step %d folds: correction OFF (TRAV12_2_FOLD_STEPS = %s)",
+                      fold_step, paste(TRAV12_2_FOLD_STEPS, collapse = ",")))
     return(scored)
   }
   # Both model tables carry BOTH chains: the partner chain is a glycine dummy and
-  # its V gene is suffixed "_dummy". The real chain is the one that is not dummied,
-  # so presence of a TRAV/TRBV column is NOT enough to tell them apart.
-  real <- function(col) {
-    if (!col %in% names(scored)) return(FALSE)
-    v <- scored[[col]]; v <- v[!is.na(v)]
-    length(v) > 0 && mean(grepl("_dummy$", v)) < 0.5
-  }
-  chain_letter <- if (real("TRAV")) "A" else if (real("TRBV")) "B" else NA
-  if (is.na(chain_letter)) return(scored)
-  delta <- load_vj_floor_offsets(chain_letter)
-  if (is.null(delta) || !is.finite(lambda) || lambda <= 0) return(scored)
+  # its V gene is suffixed "_dummy". A TRAV column is therefore NOT enough - on a
+  # beta panel it is the dummy one, and this correction must not touch it.
+  if (!"TRAV" %in% names(scored)) return(scored)
+  v <- scored[["TRAV"]]; v <- v[!is.na(v)]
+  if (!length(v) || mean(grepl("_dummy$", v)) >= 0.5) return(scored)
 
-  g   <- scored[[paste0("TR", chain_letter, "V")]]
-  off <- lambda * ifelse(!is.na(g) & g %in% names(delta), delta[g], 0)
-  off[is.na(off)] <- 0
-  scored[[".vj_floor_offset"]] <- as.numeric(off)
+  hit <- !is.na(scored[["TRAV"]]) & scored[["TRAV"]] == TRAV12_2_GENE
+  if (!any(hit)) return(scored)
+  delta <- load_trav12_2_delta()
+  if (!is.finite(delta) || delta <= 0) return(scored)
+
+  gate_on <- !is.null(TRAV12_2_GATE_Z) && length(TRAV12_2_GATE_Z) == 1 &&
+             !is.na(TRAV12_2_GATE_Z) && is.finite(TRAV12_2_GATE_Z)
+  z <- if (gate_on) trav12_2_gate_z(scored) else NA_real_
+  if (gate_on && is.na(z))
+    warning(sprintf("TRAV12-2 pLDDT gate could not be evaluated (need column '%s') - correcting.",
+                    PLDDT_COL))
+  if (gate_on && !is.na(z) && z >= TRAV12_2_GATE_Z) {
+    scored[[".trav12_2_offset"]] <- 0
+    if (isTRUE(TRAV12_2_VERBOSE))
+      message(sprintf("  [TRAV12-2] SPARED by pLDDT gate: z = %+.2f >= %.2f (%d folds untouched)",
+                      z, TRAV12_2_GATE_Z, sum(hit)))
+    return(scored)
+  }
+
+  off <- ifelse(hit, delta, 0)
+  scored[[".trav12_2_offset"]] <- as.numeric(off)
   scored[[score_col]] <- scored[[score_col]] - as.numeric(off)
-  if (isTRUE(VJ_FLOOR_VERBOSE) && any(off > 0))
-    message(sprintf("  [floor] chain %s: offset %d/%d folds across %d genes (lambda=%.2f, max=%.3f)",
-                    chain_letter, sum(off > 0), nrow(scored),
-                    length(unique(g[off > 0])), lambda, max(off)))
+  if (isTRUE(TRAV12_2_VERBOSE))
+    message(sprintf("  [TRAV12-2] offset %.3f applied to %d/%d folds%s",
+                    delta, sum(hit), nrow(scored),
+                    if (gate_on && !is.na(z)) sprintf(" (pLDDT z = %+.2f < %.2f)", z, TRAV12_2_GATE_Z)
+                    else if (gate_on)         " (gate not evaluable)"
+                    else                      " (gate off)"))
   scored
 }
 
@@ -1104,44 +1145,38 @@ apply_vj_floor_correction <- function(scored, score_col = SCORE_COL,
 # Select rows at or above `threshold` from an already-corrected scored table.
 # Returns list(top = passing rows, scored = the full table with the scores the
 # selection actually used, so callers that also read `scored` stay consistent.
-# GUARD: if an offset gene ends up below the uniform 1/n_genes share of the pass
-# set, part of its offset is given back until it clears baseline, so the
-# correction can never eliminate a gene. Plain thresholding when the guard is off
-# or the table never touched this chain.
+# GUARD: if TRAV12-2 ends up below the uniform 1/n_genes share of the pass set,
+# part of its offset is given back until it clears baseline, so the correction can
+# never eliminate the gene. Plain thresholding when the guard is off or the
+# correction never touched this chain.
 select_top_floor <- function(scored, chain_letter, threshold, score_col = SCORE_COL) {
   sc  <- scored[[score_col]]
   keep_plain <- function()
     list(top = scored[!is.na(sc) & sc >= threshold, , drop = FALSE], scored = scored)
-  if (!isTRUE(VJ_FLOOR_GUARD) || !".vj_floor_offset" %in% names(scored)) return(keep_plain())
-  off <- scored[[".vj_floor_offset"]]
-  if (!any(off > 0)) return(keep_plain())
+  if (!isTRUE(TRAV12_2_GUARD) || !".trav12_2_offset" %in% names(scored)) return(keep_plain())
+  off <- scored[[".trav12_2_offset"]]
+  if (!any(off > 0, na.rm = TRUE)) return(keep_plain())
 
-  gcol  <- paste0("TR", chain_letter, "V")
-  g     <- scored[[gcol]]
+  g     <- scored[[paste0("TR", chain_letter, "V")]]
   raw   <- sc + off                                  # uncorrected score
   base  <- 1 / length(unique(g[!is.na(g)]))          # uniform share of the pass set
-  hits  <- unique(g[!is.na(g) & off > 0])
-  scale <- setNames(rep(1, length(hits)), hits)      # per-gene fraction of offset in force
-  fired <- character(0)
+  scale <- 1                                         # fraction of the offset in force
 
   for (k in 1:12) {
-    s_cur <- raw - off * ifelse(!is.na(g) & g %in% names(scale), scale[g], 1)
+    s_cur <- raw - off * scale
     sel   <- !is.na(s_cur) & s_cur >= threshold
-    n_sel <- sum(sel)
-    if (n_sel == 0) break
-    share <- vapply(hits, function(h) sum(sel & !is.na(g) & g == h) / n_sel, numeric(1))
-    bad   <- hits[share < base & scale[hits] > 1e-6]
-    if (length(bad) == 0) break
-    scale[bad] <- scale[bad] * 0.6
-    fired <- union(fired, bad)
+    if (!any(sel)) break
+    share <- sum(sel & !is.na(g) & g == TRAV12_2_GENE) / sum(sel)
+    if (share >= base || scale < 1e-6) break
+    scale <- scale * 0.6
   }
-  if (length(fired) && isTRUE(VJ_FLOOR_VERBOSE))
-    message(sprintf("  [floor] guard eased: %s", paste(fired, collapse = ", ")))
+  if (scale < 1 && isTRUE(TRAV12_2_VERBOSE))
+    message(sprintf("  [TRAV12-2] guard eased the offset to %.0f%% of delta", 100 * scale))
 
-  eff   <- off * ifelse(!is.na(g) & g %in% names(scale), scale[g], 1)
+  eff   <- off * scale
   s_cur <- raw - eff
-  scored[[score_col]]          <- s_cur
-  scored[[".vj_floor_offset"]] <- eff
+  scored[[score_col]]           <- s_cur
+  scored[[".trav12_2_offset"]]  <- eff
   list(top = scored[!is.na(s_cur) & s_cur >= threshold, , drop = FALSE], scored = scored)
 }
 
@@ -1171,7 +1206,7 @@ select_top_floor <- function(scored, chain_letter, threshold, score_col = SCORE_
 #    (13 genes) ~3.6x more shrinkage per gene than TRAV (45 genes).
 # A rate-ratio form fixed all three but was too noisy at the gene level; see
 # VJ_PRIOR_STRENGTH. Length still uses the ratio (extract_cdr3_len_weight).
-# (the old decoy_bg argument is gone; see the VJ_FLOOR block in Configuration).
+# (the old decoy_bg argument is gone; see the TRAV12-2 block in Configuration).
 # Restricted to functional genes (marginal_prior names). Returns list(V, J) or NULL.
 extract_vj_marginal_posterior <- function(top_tcrs, scored, chain_letter, marginal_prior,
                                            alpha = VJ_PRIOR_STRENGTH) {
@@ -1612,7 +1647,7 @@ enrich_one_chain <- function(chain_letter, step, label, peptide, mhc_allele, spe
 
   # (1) V/J distribution: factorized marginal enrichment (V and J independent),
   # each shrunk toward the functional-only marginal prior; pairs formed only from
-  # combinations that have a CDR3 baseline. When DECOY_CORRECTION_VJ is on, the
+  # combinations that have a CDR3 baseline. When TRAV12_2_CORRECTION is on, the
   # score correction has already been applied to `scored` and `top_tcrs`.
   vj_dist <- extract_vj_marginal_posterior(top_tcrs, scored, chain_letter,
                                            vj_baseline_prior[[chain_letter]],

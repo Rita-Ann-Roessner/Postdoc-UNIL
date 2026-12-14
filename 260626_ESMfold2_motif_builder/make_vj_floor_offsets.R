@@ -26,6 +26,7 @@ BG_DIR    <- "VJ_background_correction"   # holds <epitope>/step0/{model,output}
 BG_STEP   <- "step0"
 EPITOPES  <- NULL                          # NULL = every A0201_* (or *_*) dir under BG_DIR
 PASS      <- 0.20                          # pass fraction the offsets are calibrated at
+GENES     <- c("TRAV12-2")                 # only these get an offset; NULL = every gene
 SCORE_COL <- "iptm_pair_mean"
 OUT_CSV   <- "vj_floor_offsets.csv"
 
@@ -83,6 +84,7 @@ for (chain in c("alpha", "beta")) {
   floor_ep  <- apply(P, 1, which.min)
 
   for (g in genes) {
+    if (!is.null(GENES) && !(g %in% GENES)) next
     if (floor_pct[g] <= base) next
     d     <- dat[[floor_ep[g]]]
     thr   <- quantile(d$score, 1 - PASS, na.rm = TRUE)
@@ -102,7 +104,10 @@ for (chain in c("alpha", "beta")) {
   }
 }
 
-if (length(rows) == 0) stop("No gene had a floor above baseline - nothing to write.")
+if (length(rows) == 0)
+  stop("No gene had a floor above baseline", 
+       if (is.null(GENES)) "" else sprintf(" among GENES = %s", paste(GENES, collapse = ", ")),
+       " - nothing to write.")
 out <- do.call(rbind, rows)
 write.csv(out, OUT_CSV, row.names = FALSE)
 
@@ -110,4 +115,4 @@ message(sprintf("PASS = %.2f, %d background epitopes: %s",
                 PASS, length(EPITOPES), paste(EPITOPES, collapse = ", ")))
 print(out, row.names = FALSE)
 message(sprintf("\nWritten to: %s", OUT_CSV))
-message("Set VJ_FLOOR_TABLE in ESM_motif_builder.R to this file.")
+message("Set TRAV12_2_TABLE in ESM_motif_builder.R to this file.")
